@@ -1,0 +1,91 @@
+# Examen Final - Front End -> API -> Base de datos
+# Uso rápido: ver README.md
+
+name: examen
+
+services:
+  # ---------------------------- Base de datos ----------------------------
+  db:
+    image: ghcr.io/juanigparra/examen-db:1.0.0
+    build: ./db                       # permite "docker compose up --build" en local
+    user: "70:70"                     # postgres (non-root)
+    read_only: true                   # filesystem raíz de solo lectura
+    cap_drop: [ALL]                   # sin capabilities de Linux
+    security_opt:
+      - no-new-privileges:true        # impide escalar privilegios (setuid, etc.)
+    environment:
+      POSTGRES_USER: appuser
+      POSTGRES_DB: appdb
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password   # la password va por archivo, no por variable
+    secrets: [db_password]
+    volumes:
+      - db_data:/var/lib/postgresql/data                 # único lugar persistente y escribible
+    tmpfs:                            # directorios temporales en memoria
+      - /tmp
+      - /var/run/postgresql:uid=70,gid=70,mode=0755
+    networks: [backend]               # solo la API puede llegar a la DB
+    pids_limit: 200
+    mem_limit: 512m
+    restart: unless-stopped
+
+  # ------------------------------- API ----------------------------------
+  api:
+    image: ghcr.io/juanigparra/examen-api:1.0.0
+    build: ./api
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_VERSION: "1.0.0"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: appdb
+      DB_USER: appuser
+      DB_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    tmpfs: [/tmp]                     # gunicorn necesita /tmp escribible
+    depends_on:
+      db:
+        condition: service_healthy    # espera a que la DB esté lista
+    networks: [frontend, backend]
+    pids_limit: 200
+    mem_limit: 256m
+    restart: unless-stopped
+
+  # ----------------------------- Front End ------------------------------
+  frontend:
+    image: ghcr.io/juanigparra/examen-frontend:1.0.0
+    build: ./frontend
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"         # solo accesible desde tu máquina, no desde la red
+    tmpfs: [/tmp]                     # nginx guarda pid y temporales acá
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [frontend]
+    pids_limit: 100
+    mem_limit: 128m
+    restart: unless-stopped
+
+# --------------------------------- Redes ---------------------------------
+networks:
+  frontend: {}
+  backend:
+    internal: true                    # sin salida a internet; aísla la DB
+
+# -------------------------------- Volúmenes ------------------------------
+volumes:
+  db_data:
+
+# --------------------------------- Secretos ------------------------------
+# El archivo NO está en el repo (ver .gitignore). Se crea siguiendo el README.
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt

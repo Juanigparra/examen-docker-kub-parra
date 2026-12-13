@@ -1,0 +1,7 @@
+# Secretos: NUNCA al repo
+secrets/
+.env
+*.pem
+*.key
+__pycache__/
+*.pyc

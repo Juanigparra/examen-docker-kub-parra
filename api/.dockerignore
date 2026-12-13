@@ -1,0 +1,9 @@
+.git
+.gitignore
+.env
+*.md
+secrets/
+__pycache__/
+*.pyc
+Dockerfile
+.dockerignore

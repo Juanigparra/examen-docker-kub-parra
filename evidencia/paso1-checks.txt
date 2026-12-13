@@ -1,0 +1,41 @@
+﻿Evidencia Paso 2 - 2026-12-13T10:30:14
+
+== 1. Servicios ==
+NAME                IMAGE                                       COMMAND                  SERVICE    CREATED          STATUS                    PORTS
+examen-api-1        ghcr.io/juanigparra/examen-api:1.0.0        "gunicorn --bind 0.0ÔÇª"   api        10 minutes ago   Up 9 minutes (healthy)    8000/tcp
+examen-db-1         ghcr.io/juanigparra/examen-db:1.0.0         "docker-entrypoint.sÔÇª"   db         10 minutes ago   Up 10 minutes (healthy)   
+examen-frontend-1   ghcr.io/juanigparra/examen-frontend:1.0.0   "/docker-entrypoint.ÔÇª"   frontend   10 minutes ago   Up 9 minutes (healthy)    127.0.0.1:8080->8080/tcp
+
+== 2. Usuario de cada servicio ==
+api : uid=10001(app) gid=10001(app) groups=10001(app)
+frontend : uid=101(nginx) gid=101(nginx) groups=101(nginx)
+db : uid=70(postgres) gid=70(postgres) groups=70(postgres)
+
+== 3. Hardening (ReadonlyRootfs / CapDrop / SecurityOpt) ==
+api : true [ALL] [no-new-privileges:true]
+frontend : true [ALL] [no-new-privileges:true]
+db : true [ALL] [no-new-privileges:true]
+
+== 4. La password NO aparece en la config de compose (debe decir False) ==
+False
+
+== 5. Escritura bloqueada en la API (debe fallar: Read-only file system) ==
+docker : touch: /app/x: Read-only file system
+En línea: 22 Carácter: 7
++ Log ((docker compose exec -T api sh -c "touch /app/x" 2>&1) | Out-Str ...
++       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (touch: /app/x: Read-only file system:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+
+== 6. El front NO alcanza la DB (debe fallar: bad address) ==
+docker : wget: bad address 'db:5432'
+En línea: 25 Carácter: 7
++ Log ((docker compose exec -T frontend wget -T 3 -qO- http://db:5432 2 ...
++       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (wget: bad address 'db:5432':String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+
