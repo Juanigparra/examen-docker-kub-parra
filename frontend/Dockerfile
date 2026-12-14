@@ -1,5 +1,5 @@
 # Base "unprivileged": ya corre como usuario no-root (uid 101) y escucha en 8080
-FROM nginxinc/nginx-unprivileged:1.28-alpine
+FROM nginxinc/nginx-unprivileged:1.30-alpine
 
 # Único paso como root: parchear paquetes del SO. Después volvemos a non-root.
 USER root
