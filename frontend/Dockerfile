@@ -1,5 +1,7 @@
-# Base "unprivileged": ya corre como usuario no-root (uid 101) y escucha en 8080
-FROM nginxinc/nginx-unprivileged:1.30-alpine
+# Base "unprivileged": ya corre como usuario no-root (uid 101) y escucha en 8080.
+# Versión EXACTA (no un tag móvil): build reproducible. Se sube a mano cuando salen parches;
+# el gate de Trivy del pipeline avisa si la versión queda vulnerable.
+FROM nginx/nginx-unprivileged:1.30.9-alpine
 
 # Único paso como root: parchear paquetes del SO. Después volvemos a non-root.
 USER root

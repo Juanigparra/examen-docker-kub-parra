@@ -103,6 +103,7 @@ jobs:
           file: ./${{ matrix.service }}/Dockerfile
           load: true
           push: false
+          pull: true          # siempre baja la imagen base actual (evita reutilizar una base vieja en caché)
           provenance: false
           tags: ${{ env.LOCAL_IMAGE }}
           labels: |
@@ -111,6 +112,13 @@ jobs:
             org.opencontainers.image.version=${{ env.IMAGE_VERSION }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      # Diagnóstico: muestra qué nginx quedó en la imagen (binario y registro de paquetes apk).
+      - name: Diagnóstico de versión (solo frontend)
+        if: matrix.service == 'frontend'
+        run: |
+          docker run --rm --entrypoint nginx "${LOCAL_IMAGE}" -v
+          docker run --rm --entrypoint apk "${LOCAL_IMAGE}" list -I nginx
 
       # Escaneo A: genera el REPORTE (SARIF). No falla el job: su único fin es dejar evidencia.
       - name: Trivy - reporte SARIF
