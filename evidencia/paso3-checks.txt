@@ -1,0 +1,66 @@
+﻿Evidencia Paso 3 - 2026-12-13T21:52:49
+
+== 1. Namespace con PSS restricted ==
+> kubectl get ns examen --show-labels
+NAME     STATUS   AGE     LABELS
+examen   Active   9m30s   kubernetes.io/metadata.name=examen,pod-security.kubernetes.io/audit=restricted,pod-security.kubernetes.io/enforce-version=latest,pod-security.kubernetes.io/enforce=restricted,pod-security.kubernetes.io/warn=restricted
+
+
+== 2. Recursos desplegados ==
+> kubectl get pods,svc,networkpolicy -n examen -o wide
+NAME                           READY   STATUS    RESTARTS   AGE     IP                NODE                   NOMINATED NODE   READINESS GATES
+pod/api-86ddbd5cf8-6q9vh       1/1     Running   0          9m29s   192.168.152.197   examen-control-plane   <none>           <none>
+pod/api-86ddbd5cf8-lf5rk       1/1     Running   0          9m29s   192.168.152.199   examen-control-plane   <none>           <none>
+pod/db-0                       1/1     Running   0          9m29s   192.168.152.202   examen-control-plane   <none>           <none>
+pod/frontend-9557bf865-cclk9   1/1     Running   0          9m29s   192.168.152.201   examen-control-plane   <none>           <none>
+pod/frontend-9557bf865-tkgfn   1/1     Running   0          9m29s   192.168.152.198   examen-control-plane   <none>           <none>
+
+NAME               TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)    AGE     SELECTOR
+service/api        ClusterIP   10.96.90.152    <none>        8000/TCP   9m29s   app=api
+service/db         ClusterIP   None            <none>        5432/TCP   9m29s   app=db
+service/frontend   ClusterIP   10.96.193.119   <none>        80/TCP     9m29s   app=frontend
+
+NAME                                               POD-SELECTOR   AGE
+networkpolicy.networking.k8s.io/allow-dns-egress   <none>         9m29s
+networkpolicy.networking.k8s.io/api-policy         app=api        9m29s
+networkpolicy.networking.k8s.io/db-policy          app=db         9m29s
+networkpolicy.networking.k8s.io/default-deny-all   <none>         9m29s
+networkpolicy.networking.k8s.io/frontend-policy    app=frontend   9m29s
+
+
+== 3. Pod privilegiado (debe ser RECHAZADO) ==
+> kubectl run intruso --image=nginx -n examen --privileged
+Error from server (Forbidden): pods "intruso" is forbidden: violates PodSecurity "restricted:latest": privileged (container "intruso" must not set securityContext.privileged=true), allowPrivilegeEscalation != false (container "intruso" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "intruso" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "intruso" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "intruso" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+
+
+== 4. Pod como root (debe ser RECHAZADO) ==
+> kubectl run root-test --image=nginx -n examen
+Error from server (Forbidden): pods "root-test" is forbidden: violates PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "root-test" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "root-test" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "root-test" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "root-test" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+
+
+== 5. Cadena completa front->api->db (debe devolver JSON) ==
+> kubectl exec -n examen deploy/frontend -- wget -T 5 -qO- http://127.0.0.1:8080/api/notes
+[{"created_at":"2026-12-14T00:43:28.273575+00:00","id":1,"text":"Hola desde la base de datos"}]
+
+
+== 6. Front -> API (permitido) ==
+> kubectl exec -n examen deploy/frontend -- wget -T 3 -qO- http://api:8000/health
+{"status":"ok"}
+
+
+== 7. Front -> DB (debe BLOQUEARSE: timeout) ==
+> kubectl exec -n examen deploy/frontend -- wget -T 3 -qO- http://db:5432
+wget: download timed out
+command terminated with exit code 1
+
+
+== 8. API -> internet (debe BLOQUEARSE: timeout) ==
+> kubectl exec -n examen deploy/api -- wget -T 3 -qO- http://example.com
+wget: download timed out
+command terminated with exit code 1
+
+
+== 9. Usuario de cada pod ==
+> kubectl exec -n examen deploy/api -- id
+uid=10001(app) gid=10001(app) groups=10001(app)
+
