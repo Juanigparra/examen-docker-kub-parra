@@ -1,0 +1,7 @@
+# Mantiene actualizadas las actions fijadas por SHA (abre PRs con el SHA nuevo).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

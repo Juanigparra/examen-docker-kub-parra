@@ -3,6 +3,8 @@ FROM nginxinc/nginx-unprivileged:1.28-alpine
 
 # Único paso como root: parchear paquetes del SO. Después volvemos a non-root.
 USER root
+# DL3017 (no usar apk upgrade) se ignora a propósito: parchear paquetes del SO reduce CVEs que Trivy bloquearía.
+# hadolint ignore=DL3017
 RUN apk upgrade --no-cache
 USER 101
 
@@ -11,5 +13,5 @@ COPY index.html style.css app.js /usr/share/nginx/html/
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
-  CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
 # (el CMD de nginx ya viene definido en la imagen base)

@@ -1,0 +1,231 @@
+name: DevSecOps
+
+# CUÁNDO corre: en cada push a cualquier rama y a mano desde la pestaña Actions.
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+# Permisos mínimos por defecto: solo leer el código. Cada job pide lo extra que necesita.
+permissions:
+  contents: read
+
+# Si empujás dos veces seguidas a la misma rama, cancela la corrida anterior.
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: true
+
+# NOTA DE SEGURIDAD: todas las actions de terceros están fijadas por SHA de commit (no por tag).
+# Un tag se puede reasignar; un SHA no. Así se evita el ataque de marzo de 2026 a trivy-action.
+# El comentario "# vX.Y.Z" indica qué versión representa cada SHA.
+
+jobs:
+  # ----------------------------------------------------------------------------------
+  # 1) Detección de secretos en TODO el historial de git
+  # ----------------------------------------------------------------------------------
+  secrets-scan:
+    name: Secretos (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0               # historial completo: un secreto borrado después sigue en commits viejos
+          persist-credentials: false   # no deja el token guardado en .git
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ----------------------------------------------------------------------------------
+  # 2) Linter de Dockerfiles (uno por servicio, en paralelo)
+  # ----------------------------------------------------------------------------------
+  lint-dockerfiles:
+    name: Hadolint (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, frontend, db]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: ${{ matrix.service }}/Dockerfile
+          failure-threshold: warning   # falla con warning o error
+
+  # ----------------------------------------------------------------------------------
+  # 3) Linter de manifiestos de Kubernetes
+  # ----------------------------------------------------------------------------------
+  lint-k8s:
+    name: kube-linter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: stackrox/kube-linter-action@87802a2f4e01abebb3ee3c67a3002fea71f6eae5 # v1.0.7
+        with:
+          directory: k8s
+          version: v0.8.3              # versión de kube-linter fija (no "latest")
+
+  # ----------------------------------------------------------------------------------
+  # 4) Build -> escaneo (gate) -> publicación -> SBOM -> firma. Una corrida por servicio.
+  # ----------------------------------------------------------------------------------
+  build-scan-publish:
+    name: Build, scan y publicar (${{ matrix.service }})
+    needs: [secrets-scan, lint-dockerfiles, lint-k8s]   # solo corre si los 3 jobs anteriores pasaron
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write    # subir imágenes a GHCR
+      id-token: write    # cosign: pedir un token OIDC a GitHub para firmar sin llaves (keyless)
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, frontend, db]
+    env:
+      LOCAL_IMAGE: examen-${{ matrix.service }}:ci
+      REMOTE_IMAGE: ghcr.io/juanigparra/examen-${{ matrix.service }}   # GHCR exige minúsculas
+      IMAGE_VERSION: "1.0.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Construye la imagen SOLO en el runner (load: true, push: false). Todavía no se publica nada.
+      - name: Build (local, sin push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./${{ matrix.service }}
+          file: ./${{ matrix.service }}/Dockerfile
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ env.LOCAL_IMAGE }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.IMAGE_VERSION }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      # Escaneo A: genera el REPORTE (SARIF). No falla el job: su único fin es dejar evidencia.
+      - name: Trivy - reporte SARIF
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0 (versión segura tras el incidente de 2026)
+        with:
+          image-ref: ${{ env.LOCAL_IMAGE }}
+          format: sarif
+          output: trivy-${{ matrix.service }}.sarif
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true   # que el SARIF solo contenga CRITICAL/HIGH
+          ignore-unfixed: true               # ignora CVEs sin parche disponible (no accionables)
+          exit-code: '0'
+
+      # El reporte se sube SIEMPRE, incluso si el gate de abajo falla (es la evidencia del run fallido).
+      - name: Subir reporte SARIF como artefacto
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-sarif-${{ matrix.service }}
+          path: trivy-${{ matrix.service }}.sarif
+          if-no-files-found: error
+
+      # Escaneo B: el GATE. exit-code 1 => si hay CRITICAL/HIGH el job FALLA y no se publica nada.
+      - name: Trivy - gate de seguridad (falla con CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          image-ref: ${{ env.LOCAL_IMAGE }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      # ---------------- Desde acá, solo en la rama main y solo si el gate pasó ----------------
+      - name: Login en GHCR
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Se sube la MISMA imagen que se escaneó (no se vuelve a construir).
+      - name: Push a GHCR y obtener digest
+        id: push
+        if: github.ref == 'refs/heads/main'
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for tag in "${IMAGE_VERSION}" "sha-${SHA::7}"; do
+            docker tag "${LOCAL_IMAGE}" "${REMOTE_IMAGE}:${tag}"
+            docker push "${REMOTE_IMAGE}:${tag}"
+          done
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "${REMOTE_IMAGE}:${IMAGE_VERSION}" | cut -d@ -f2)
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # SBOM (lista de componentes) de la imagen publicada, referenciada por digest.
+      - name: SBOM (Syft, formato SPDX)
+        if: github.ref == 'refs/heads/main'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.REMOTE_IMAGE }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-${{ matrix.service }}.spdx.json
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          upload-artifact: false
+
+      - name: Subir SBOM como artefacto
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.service }}
+          path: sbom-${{ matrix.service }}.spdx.json
+          if-no-files-found: error
+
+      - name: Instalar cosign
+        if: github.ref == 'refs/heads/main'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Firma "keyless": no hay llave privada que guardar. La identidad es este workflow (OIDC de GitHub).
+      - name: Firmar imagen (cosign)
+        if: github.ref == 'refs/heads/main'
+        env:
+          IMAGE_REF: ${{ env.REMOTE_IMAGE }}@${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE_REF}"
+
+      # Adjunta el SBOM firmado a la imagen, para poder verificarlo después.
+      - name: Adjuntar SBOM firmado (cosign attest)
+        if: github.ref == 'refs/heads/main'
+        env:
+          IMAGE_REF: ${{ env.REMOTE_IMAGE }}@${{ steps.push.outputs.digest }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          cosign attest --yes --type spdxjson \
+            --predicate "sbom-${SERVICE}.spdx.json" "${IMAGE_REF}"
+
+      # Resumen visible en la pestaña del run: sirve para copiar URL, digest y comando de verificación.
+      - name: Resumen (URL, digest y comando de verificación)
+        if: github.ref == 'refs/heads/main'
+        env:
+          IMAGE_REF: ${{ env.REMOTE_IMAGE }}@${{ steps.push.outputs.digest }}
+          SERVICE: ${{ matrix.service }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "### examen-${SERVICE}"
+            echo ""
+            echo "- Imagen: \`${REMOTE_IMAGE}:${IMAGE_VERSION}\`"
+            echo "- Digest: \`${IMAGE_REF##*@}\`"
+            echo "- Referencia por digest: \`${IMAGE_REF}\`"
+            echo ""
+            echo '```bash'
+            echo "cosign verify ${IMAGE_REF} \\"
+            echo "  --certificate-identity \"https://github.com/${REPO}/.github/workflows/devsecops.yml@refs/heads/main\" \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
