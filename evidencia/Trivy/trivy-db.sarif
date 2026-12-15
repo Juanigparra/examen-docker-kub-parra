@@ -1,0 +1,34 @@
+{
+  "version": "2.1.0",
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "fullName": "Trivy Vulnerability Scanner",
+          "informationUri": "https://github.com/aquasecurity/trivy",
+          "name": "Trivy",
+          "rules": [],
+          "version": "0.69.3"
+        }
+      },
+      "results": [],
+      "columnKind": "utf16CodeUnits",
+      "originalUriBaseIds": {
+        "ROOTPATH": {
+          "uri": "file:///"
+        }
+      },
+      "properties": {
+        "imageID": "sha256:52205d645c536997389327f192399c4924d315ff1b89d7d8a81005d12e539d96",
+        "imageName": "examen-db:ci",
+        "repoDigests": [
+          "examen-db@sha256:52205d645c536997389327f192399c4924d315ff1b89d7d8a81005d12e539d96"
+        ],
+        "repoTags": [
+          "examen-db:ci"
+        ]
+      }
+    }
+  ]
+}
