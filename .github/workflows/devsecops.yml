@@ -4,6 +4,12 @@ name: DevSecOps
 on:
   push:
     branches: ['**']
+    # Cambios solo de documentación o evidencia NO disparan el pipeline.
+    # Así subir el README o capturas no republica las imágenes ni cambia sus digests.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'evidencia/**'
   workflow_dispatch:
 
 # Permisos mínimos por defecto: solo leer el código. Cada job pide lo extra que necesita.
